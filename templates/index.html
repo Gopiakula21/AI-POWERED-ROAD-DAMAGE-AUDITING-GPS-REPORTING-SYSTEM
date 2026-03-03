@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Road Damage GPS & DB</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        body {
+            font-family: sans-serif;
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+        }
+
+        #header {
+            background: #2c3e50;
+            color: white;
+            padding: 15px;
+            text-align: center;
+        }
+
+        .container {
+            display: flex;
+            flex: 1;
+            overflow: hidden;
+        }
+
+        #video-container {
+            width: 40%;
+            background: #000;
+            position: relative;
+        }
+
+        video {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+
+        #canvas {
+            display: none;
+        }
+
+        #map {
+            width: 60%;
+            height: 100%;
+        }
+
+        #logs {
+            position: absolute;
+            bottom: 10px;
+            left: 10px;
+            background: rgba(0, 0, 0, 0.8);
+            color: lime;
+            padding: 10px;
+            border-radius: 5px;
+            font-size: 14px;
+            pointer-events: none;
+            z-index: 1000;
+        }
+    </style>
+</head>
+
+<body>
+
+    <div id="header" style="display: flex; justify-content: space-between; align-items: center; padding: 15px 30px;">
+        <div style="text-align: left;">
+            <h2 style="margin: 0; font-family: 'Inter', sans-serif;">Road Damage Detection System</h2>
+            <span id="status" style="font-size: 14px; color: #bdc3c7;">Initializing...</span>
+        </div>
+        <div>
+            <a href="/dashboard"
+                style="color: #4facfe; text-decoration: none; margin-right: 20px; font-family: 'Inter', sans-serif; font-weight: 600;">Dashboard</a>
+            <a href="/logout"
+                style="color: #ff4757; text-decoration: none; font-family: 'Inter', sans-serif; font-weight: 600;">Logout</a>
+        </div>
+    </div>
+
+    <div class="container">
+        <div id="video-container">
+            <video id="video" autoplay playsinline></video>
+            <canvas id="canvas"></canvas>
+            <div id="logs">Waiting for detection...</div>
+        </div>
+        <div id="map"></div>
+    </div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+        // 1. SETUP MAP
+        var map = L.map('map').setView([0, 0], 2);
+
+        var normalView = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '&copy; OpenStreetMap',
+            maxZoom: 22,
+            maxNativeZoom: 19
+        });
+
+        var darkView = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+            attribution: '&copy; CARTO',
+            maxZoom: 22,
+            maxNativeZoom: 19
+        });
+
+        var streetView = L.tileLayer('https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}', {
+            attribution: '&copy; Google Maps',
+            maxZoom: 22,
+            maxNativeZoom: 19
+        });
+
+        var satelliteView = L.tileLayer('https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', {
+            attribution: '&copy; Google Maps',
+            maxZoom: 22,
+            maxNativeZoom: 19
+        });
+
+        normalView.addTo(map); // Default layer
+
+        var baseMaps = {
+            "Normal View": normalView,
+            "Dark View": darkView,
+            "Street View": streetView,
+            "Satellite View": satelliteView
+        };
+
+        L.control.layers(baseMaps, null, { position: 'topright' }).addTo(map);
+
+        var damageLayer = L.layerGroup().addTo(map);
+        var userMarker = null;
+
+        // Custom Icons
+        function getIcon(color) {
+            let url = 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-blue.png';
+            if (color === 'red') url = 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-red.png';
+            if (color === 'gold') url = 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-gold.png';
+
+            return new L.Icon({
+                iconUrl: url,
+                shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/0.7.7/images/marker-shadow.png',
+                iconSize: [25, 41],
+                iconAnchor: [12, 41],
+                popupAnchor: [1, -34],
+                shadowSize: [41, 41]
+            });
+        }
+
+        // 2. CAMERA
+        const video = document.getElementById('video');
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        const statusSpan = document.getElementById('status');
+        const logDiv = document.getElementById('logs');
+
+        if (navigator.mediaDevices.getUserMedia) {
+            navigator.mediaDevices.getUserMedia({ video: true })
+                .then(stream => video.srcObject = stream)
+                .catch(err => statusSpan.innerText = "Camera Error: " + err);
+        }
+
+        // Function to calculate Haversine distance
+        function calculateDistance(lat1, lon1, lat2, lon2) {
+            var R = 6371; // Radius of the earth in km
+            var dLat = (lat2 - lat1) * Math.PI / 180;
+            var dLon = (lon2 - lon1) * Math.PI / 180;
+            var a =
+                Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+                Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+                Math.sin(dLon / 2) * Math.sin(dLon / 2);
+            var c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+            var d = R * c; // Distance in km
+            return d.toFixed(2);
+        }
+
+        // 3. GPS
+        let currentLat = null, currentLng = null;
+        if (navigator.geolocation) {
+            navigator.geolocation.watchPosition(pos => {
+                currentLat = pos.coords.latitude;
+                currentLng = pos.coords.longitude;
+
+                if (!userMarker) {
+                    userMarker = L.circleMarker([currentLat, currentLng], {
+                        color: '#4facfe',
+                        fillColor: '#4facfe',
+                        fillOpacity: 0.5,
+                        radius: 10
+                    }).addTo(map);
+                    map.setView([currentLat, currentLng], 20); // Zoom in closer
+                    statusSpan.innerText = "System Active";
+                } else {
+                    userMarker.setLatLng([currentLat, currentLng]);
+                }
+
+                // Dynamically update any open distance displays in popups on index page too
+                document.querySelectorAll('.dist-display').forEach(el => {
+                    const dLat = parseFloat(el.getAttribute('data-lat'));
+                    const dLng = parseFloat(el.getAttribute('data-lng'));
+                    const dist = calculateDistance(currentLat, currentLng, dLat, dLng);
+                    el.innerHTML = `<strong>Distance:</strong> ${dist} km away`;
+                });
+
+            }, err => statusSpan.innerText = "GPS Error", {
+                enableHighAccuracy: true,
+                maximumAge: 0,
+                timeout: 10000
+            });
+        }
+
+        // 4. DETECTION LOOP
+        setInterval(() => {
+            if (!currentLat || !currentLng) return;
+
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            const dataURL = canvas.toDataURL('image/jpeg', 0.5);
+
+            fetch('/detect', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ image: dataURL, lat: currentLat, lng: currentLng })
+            })
+                .then(res => res.json())
+                .then(data => {
+                    if (data.damage_found) {
+                        const det = data.detections[0]; // Get first detection details
+                        logDiv.innerHTML = `<span style="color:${data.marker_color}">⚠️ ${det.class} Detected!</span>`;
+
+                        L.marker([data.lat, data.lng], { icon: getIcon(data.marker_color) })
+                            .addTo(damageLayer)
+                            .bindPopup(`
+                        <b>Damage Detected</b><br>
+                        Type: ${det.class}<br>
+                        Severity: <b style="color:${data.marker_color}">${det.severity}</b><br>
+                        Time: ${data.timestamp}<br> Lat: ${data.lat.toFixed(5)}, Lng: ${data.lng.toFixed(5)}<br>
+                        <span class="dist-display" data-lat="${data.lat}" data-lng="${data.lng}"><strong>Distance:</strong> 0.00 km away</span>
+                    `)
+                            .openPopup();
+                    } else {
+                        logDiv.innerText = "Road Clear - No Damage";
+                    }
+                })
+                .catch(err => console.error(err));
+        }, 2000);
+    </script>
+</body>
+
+</html>
